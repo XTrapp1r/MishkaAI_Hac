@@ -1,24 +1,24 @@
 # Python
 __pycache__/
 *.py[cod]
+*.pyo
+*.pyd
 *.so
 *.egg
 *.egg-info/
 .eggs/
-*.pyo
-*.pyd
 
-# Virtual environment
+# Virtual env
 .venv/
 venv/
 env/
 ENV/
 
-# FastAPI / Uvicorn logs
+# Logs
 *.log
 
-# Jupyter Notebook checkpoints
-.ipynb_checkpoints
+# Jupyter
+.ipynb_checkpoints/
 
 # IDE
 .vscode/
@@ -30,7 +30,7 @@ ENV/
 .DS_Store
 Thumbs.db
 
-# Env files
+# Env / secrets
 .env
 .env.*
 *.secret
@@ -40,9 +40,20 @@ build/
 dist/
 *.spec
 
-# Coverage / testing
+# Tests / coverage
 .coverage
 htmlcov/
 .tox/
 .mypy_cache/
 .pytest_cache/
+
+data/**
+!data/.gitkeep
+!data/sample/**
+!data/sample/.gitkeep
+
+
+# (Опц.) артефакты обучения
+train/outputs/**
+train/checkpoints/**
+!train/.gitkeep
