@@ -1,0 +1,9 @@
+fastapi
+uvicorn[standard]
+pydantic
+numpy
+Pillow
+
+scikit-image
+scikit-learn
+joblib
