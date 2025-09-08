@@ -1,9 +1,6 @@
-fastapi
-uvicorn[standard]
-pydantic
-numpy
-Pillow
-
-scikit-image
-scikit-learn
-joblib
+fastapi==0.112.1
+uvicorn[standard]==0.30.6
+pillow==10.4.0
+numpy==2.1.1
+scikit-learn==1.5.1
+joblib==1.4.2
