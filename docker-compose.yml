@@ -1,14 +1,27 @@
+version: "3.9"
+
 services:
   backend:
-    build: ./backend
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
     container_name: mishkaai-backend
+    volumes:
+      - ./backend/models:/app/models
+      - ./backend/assets:/app/assets
     ports:
       - "8000:8000"
+    environment:
+      - PYTHONUNBUFFERED=1
+    restart: unless-stopped
 
   frontend:
-    build: ./frontend
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
     container_name: mishkaai-frontend
     ports:
       - "8080:80"
     depends_on:
       - backend
+    restart: unless-stopped
