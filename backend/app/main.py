@@ -25,7 +25,6 @@ ROOT_DIR = os.path.abspath(os.path.join(BASE_DIR, ".."))
 ASSETS_DIR = os.path.join(ROOT_DIR, "assets")
 IMAGES_ROOT = os.path.join(ASSETS_DIR, "images")  # assets/images/{cats,dogs}
 MODELS_DIR = os.path.join(ROOT_DIR, "models")
-MODEL_PATH = os.path.join(MODELS_DIR, "model.pt")  # положите сюда .pt
 
 # ---------- Game thresholds ----------
 LEVELS = [26, 28, 30, 32, 34]
@@ -33,6 +32,7 @@ IMG_SIZE = 224
 
 # ---------- Dataset index ----------
 _DATA_INDEX: Dict[str, Tuple[str, str]] = {}  # image_id -> (abs_path, true_label)
+
 
 def index_dataset() -> None:
     _DATA_INDEX.clear()
@@ -43,58 +43,88 @@ def index_dataset() -> None:
         for ext in ("*.png", "*.jpg", "*.jpeg", "*.bmp", "*.webp"):
             for path in glob.glob(os.path.join(subdir, ext)):
                 rel = os.path.relpath(path, IMAGES_ROOT).replace("\\", "/")
-                _DATA_INDEX[rel] = (path, label)
+                # true_label в индексе сразу нормализуем (на случай разнобоя в папках)
+                _DATA_INDEX[rel] = (path, normalize_label(label))
+
 
 def ensure_index_has(image_id: str):
     if image_id not in _DATA_INDEX:
         raise HTTPException(status_code=404, detail=f"image_id not found: {image_id}")
 
-# ---------- Model (YOLOv8 cls) ----------
-_model: Optional[YOLO] = None
-_model_ok: bool = False
-_label_names: List[str] = []
 
-def load_model() -> None:
-    global _model, _model_ok, _label_names
-    if not os.path.exists(MODEL_PATH):
-        print(f"[WARN] model.pt not found: {MODEL_PATH}")
-        _model, _model_ok, _label_names = None, False, []
-        return
-    try:
-        _model = YOLO(MODEL_PATH)
-        names_dict = getattr(_model, "names", None) or {}
-        _label_names = [names_dict[k] for k in sorted(names_dict.keys())]
-        _model_ok = True
-        print(f"[INFO] YOLOv8 cls loaded. classes={_label_names}")
-    except Exception as e:
-        print(f"[ERROR] Failed to load YOLOv8 cls: {e}")
-        _model, _model_ok, _label_names = None, False, []
+# ---------- Label normalization ----------
+def normalize_label(name: str) -> str:
+    """Приводим метку к виду 'cats' / 'dogs' для согласованности."""
+    s = str(name).strip().lower()
+    if s in ("cat", "cats"):
+        return "cats"
+    if s in ("dog", "dogs"):
+        return "dogs"
+    return s
 
-def predict_label_with_yolo(img: Image.Image) -> str:
-    assert _model_ok and _model is not None
-    res = _model.predict(img, imgsz=IMG_SIZE, verbose=False)
+
+# ---------- Models by level ----------
+_MODELS: dict[int, YOLO] = {}
+_MODELS_OK: dict[int, bool] = {}
+_LABEL_NAMES: dict[int, list[str]] = {}
+
+
+def load_models() -> None:
+    global _MODELS, _MODELS_OK, _LABEL_NAMES
+    _MODELS.clear()
+    _MODELS_OK.clear()
+    _LABEL_NAMES.clear()
+    for lvl in range(1, 5):  # уровни 1–4
+        path = os.path.join(MODELS_DIR, f"model{lvl}.pt")
+        if not os.path.exists(path):
+            print(f"[WARN] model for level {lvl} not found: {path}")
+            _MODELS[lvl], _MODELS_OK[lvl], _LABEL_NAMES[lvl] = None, False, []
+            continue
+        try:
+            mdl = YOLO(path)
+            names_dict = getattr(mdl, "names", None) or {}
+            # нормализуем имена классов на этапе загрузки
+            labels = [normalize_label(names_dict[k]) for k in sorted(names_dict.keys())]
+            _MODELS[lvl], _MODELS_OK[lvl], _LABEL_NAMES[lvl] = mdl, True, labels
+            print(f"[INFO] loaded model{lvl}.pt with classes={labels}")
+        except Exception as e:
+            print(f"[ERROR] failed to load model{lvl}.pt: {e}")
+            _MODELS[lvl], _MODELS_OK[lvl], _LABEL_NAMES[lvl] = None, False, []
+
+
+def predict_label_with_yolo_level(img: Image.Image, level: int) -> str:
+    """Возвращает нормализованную метку ('cats'/'dogs')."""
+    if not _MODELS_OK.get(level, False):
+        raise RuntimeError(f"Model for level {level} is not loaded")
+    mdl = _MODELS[level]
+    res = mdl.predict(img, imgsz=IMG_SIZE, verbose=False)
     r0 = res[0]
+    # извлекаем имя класса и сразу нормализуем
     if hasattr(r0, "probs") and r0.probs is not None:
         top1 = int(r0.probs.top1)
-        name = r0.names[top1]
-        return str(name)
+        return normalize_label(r0.names[top1])
     if hasattr(r0, "cls") and r0.cls is not None:
         cls_id = int(r0.cls)
-        return str(r0.names.get(cls_id, cls_id))
+        return normalize_label(r0.names.get(cls_id, cls_id))
     return "unknown"
+
 
 # ---------- Utils ----------
 def psnr(img1: np.ndarray, img2: np.ndarray) -> float:
     mse = np.mean((img1.astype(np.float32) - img2.astype(np.float32)) ** 2)
-    if mse == 0: return 99.0
+    if mse == 0:
+        return 99.0
     PIXEL_MAX = 255.0
     import math
+
     return 20 * math.log10(PIXEL_MAX / math.sqrt(mse))
+
 
 def to_b64_png(img: Image.Image) -> str:
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return base64.b64encode(buf.getvalue()).decode("ascii")
+
 
 # ---------- Noises ----------
 def add_noise(img: Image.Image, noise_type: str, intensity: float) -> Image.Image:
@@ -110,8 +140,8 @@ def add_noise(img: Image.Image, noise_type: str, intensity: float) -> Image.Imag
     if noise_type == "saltpepper":
         prob = intensity * 0.2
         mask = np.random.rand(*arr.shape[:2])
-        arr[mask < prob/2] = 0
-        arr[(mask >= prob/2) & (mask < prob)] = 255
+        arr[mask < prob / 2] = 0
+        arr[(mask >= prob / 2) & (mask < prob)] = 255
         return Image.fromarray(arr.astype(np.uint8))
 
     if noise_type == "blur":
@@ -125,34 +155,40 @@ def add_noise(img: Image.Image, noise_type: str, intensity: float) -> Image.Imag
 
     return img
 
+
 def add_noise_pipeline(img: Image.Image, noises: List[Tuple[str, float]]) -> Image.Image:
     out = img
     for ntype, inten in noises:
         out = add_noise(out, ntype, inten)
     return out
 
+
 # ---------- Noise score/index ----------
 NOISE_WEIGHTS = {"gaussian": 1.0, "saltpepper": 1.1, "blur": 0.8, "swap": 0.6}
 E_MAX = 2.5
+
 
 def noise_index(pipeline: List[Tuple[str, float]]) -> float:
     s = 0.0
     for ntype, inten in pipeline:
         w = NOISE_WEIGHTS.get(ntype, 1.0)
         inten = max(0.0, min(1.0, float(inten)))
-        s += w * (inten ** 1.2)
+        s += w * (inten**1.2)
     synergy = 0.15 * max(0, len(pipeline) - 1)
     e_eff = s * (1.0 + synergy)
     return float(min(1.0, e_eff / E_MAX))
+
 
 def noise_score_100(pipeline: List[Tuple[str, float]]) -> int:
     score = int(round(100 * (1.0 - noise_index(pipeline))))
     return max(0, min(100, score))
 
+
 # ---------- Schemas ----------
 class NoiseItem(BaseModel):
     noise_type: str
     intensity: float
+
 
 class AttackCVRequest(BaseModel):
     level: int
@@ -160,6 +196,7 @@ class AttackCVRequest(BaseModel):
     noises: Optional[List[NoiseItem]] = None
     noise_type: Optional[str] = None  # legacy
     intensity: Optional[float] = None
+
 
 class AttackCVResponse(BaseModel):
     success: bool
@@ -173,31 +210,37 @@ class AttackCVResponse(BaseModel):
     noise_score: int
     noise_index: float
 
+
 class ImageInfo(BaseModel):
     image_id: str
     label: str
+
 
 # ---------- Startup ----------
 @app.on_event("startup")
 def _startup():
     index_dataset()
-    load_model()
-    print(f"[INFO] images indexed: {len(_DATA_INDEX)}, model_ok={_model_ok}")
+    load_models()
+    print(f"[INFO] images indexed: {len(_DATA_INDEX)}")
+
 
 # ---------- Routes ----------
 @app.get("/api/levels", response_model=List[int])
 def get_levels():
-    return LEVELS
+    # уровни соответствуют model1.pt … model4.pt
+    return [1, 2, 3, 4]
+
 
 @app.get("/api/images", response_model=List[ImageInfo])
 def list_images(label: Optional[str] = None):
     items: List[ImageInfo] = []
     for image_id, (_, true_label) in _DATA_INDEX.items():
-        if label and true_label != label:
+        if label and normalize_label(true_label) != normalize_label(label):
             continue
-        items.append(ImageInfo(image_id=image_id, label=true_label))
+        items.append(ImageInfo(image_id=image_id, label=normalize_label(true_label)))
     items.sort(key=lambda x: x.image_id)
     return items
+
 
 @app.get("/api/image/{image_id:path}")
 def get_image(image_id: str):
@@ -205,25 +248,20 @@ def get_image(image_id: str):
     path, _ = _DATA_INDEX[image_id]
     return FileResponse(path, media_type="image/png")
 
+
 @app.post("/api/attack_cv", response_model=AttackCVResponse)
 def attack_cv(payload: AttackCVRequest):
-    # Требуем модель
-    if not _model_ok or _model is None:
+    ensure_index_has(payload.image_id)
+    img_path, true_label_raw = _DATA_INDEX[payload.image_id]
+    level = payload.level
+
+    if not _MODELS_OK.get(level, False):
         raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Model is not loaded (YOLOv8 cls). Put model.pt into backend/models/ and ensure dependencies."
+            status_code=503, detail=f"Model for level {level} not loaded"
         )
 
-    ensure_index_has(payload.image_id)
-    img_path, true_label = _DATA_INDEX[payload.image_id]
-
-    # пайплайн шумов
-    if payload.noises and len(payload.noises) > 0:
-        pipeline = [(n.noise_type, n.intensity) for n in payload.noises]
-    elif payload.noise_type is not None and payload.intensity is not None:
-        pipeline = [(payload.noise_type, payload.intensity)]
-    else:
-        raise HTTPException(status_code=400, detail="Provide 'noises' or legacy 'noise_type'+'intensity'.")
+    # нормализуем истинную метку
+    true_label = normalize_label(true_label_raw)
 
     # оригинал
     try:
@@ -231,39 +269,37 @@ def attack_cv(payload: AttackCVRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to open image: {e}")
 
-    # предсказание оригинала
+    # предсказание на оригинале (с нормализацией)
     try:
-        orig_pred = predict_label_with_yolo(orig)
+        orig_pred = predict_label_with_yolo_level(orig, level)  # уже нормализовано
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Model inference failed (orig): {e}")
 
-    # шумим
+    # пайплайн шумов
+    if payload.noises and len(payload.noises) > 0:
+        pipeline = [(n.noise_type, n.intensity) for n in payload.noises]
+    elif payload.noise_type is not None and payload.intensity is not None:
+        pipeline = [(payload.noise_type, payload.intensity)]
+    else:
+        raise HTTPException(status_code=400, detail="Provide noises")
+
+    # применяем шумы
     try:
         adv = add_noise_pipeline(orig, pipeline)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Noise pipeline failed: {e}")
 
-    # предсказание после шума
+    # предсказание после шума (с нормализацией)
     try:
-        adv_pred = predict_label_with_yolo(adv)
+        adv_pred = predict_label_with_yolo_level(adv, level)  # уже нормализовано
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Model inference failed (adv): {e}")
 
-    # метрики
+    # метрики и успех
     p = psnr(np.array(orig), np.array(adv))
-    level_idx = min(max(payload.level - 1, 0), len(LEVELS) - 1)
-
-    def norm_name(s: str) -> str:
-        s = str(s).strip().lower()
-        if s in ("cat", "cats"): return "cats"
-        if s in ("dog", "dogs"): return "dogs"
-        return s
-
-    success = (norm_name(adv_pred) != norm_name(true_label)) and (p < LEVELS[level_idx])
+    level_idx = min(max(level - 1, 0), len(LEVELS) - 1)
+    success = (adv_pred != true_label) and (p < LEVELS[level_idx])
     delta = 10 if success else -1
-
-    n_index = noise_index(pipeline)
-    n_score = noise_score_100(pipeline)
 
     return AttackCVResponse(
         success=success,
@@ -274,6 +310,6 @@ def attack_cv(payload: AttackCVRequest):
         score_delta=delta,
         tries_left=3,
         adv_image_b64=to_b64_png(adv),
-        noise_score=n_score,
-        noise_index=n_index,
+        noise_score=noise_score_100(pipeline),
+        noise_index=noise_index(pipeline),
     )
