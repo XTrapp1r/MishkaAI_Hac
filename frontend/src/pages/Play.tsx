@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
-import { attackCV, getLevels, listImages, fetchImageBlob, type ImageInfo } from '@/api/attack';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { attackCV, getLevels, listImages, fetchImageBlob, type ImageInfo, type StickerItem } from '@/api/attack';
 import { useGameStore } from '@/store/useGameStore';
 import MultiNoiseControls from '@/components/MultiNoiseControls';
 import ImagePane from '@/components/ImagePane';
 import InfoPanel from '@/components/InfoPanel';
+import StickerBoard from '@/components/StickerBoard';
 import { makeNoisePreviewPipeline } from '@/lib/noise';
 
 function extractErrorMessage(err: any): string {
@@ -30,25 +31,25 @@ export default function Play() {
   const [origDataUrl, setOrigDataUrl] = useState<string | undefined>();
   const [previewUrl, setPreviewUrl] = useState<string | undefined>();
   const [imgLoading, setImgLoading] = useState<boolean>(false);
+  const [stickers, setStickers] = useState<StickerItem[]>([]);
   const origUrlRef = useRef<string | null>(null);
 
-  // загрузка уровней и индекса картинок
   useEffect(() => {
-    getLevels().then(setLevels).catch(() => setLevels([26, 28, 30, 32, 34]));
+    getLevels().then(setLevels).catch(() => setLevels([1,2,3,4]));
     listImages().then(setImages).catch(() => setImages([]));
   }, []);
 
-  // revoke ObjectURL при размонтировании
   useEffect(() => {
     return () => {
-      if (origUrlRef.current) {
-        URL.revokeObjectURL(origUrlRef.current);
-        origUrlRef.current = null;
-      }
+      if (origUrlRef.current) { URL.revokeObjectURL(origUrlRef.current); origUrlRef.current = null; }
     };
   }, []);
 
-  // загрузка оригинала
+  const advDataUrl = useMemo(() => {
+    if (!lastResult?.adv_image_b64) return undefined;
+    return `data:image/png;base64,${lastResult.adv_image_b64}`;
+  }, [lastResult]);
+
   async function loadOriginal(id: string) {
     setImgLoading(true);
     try {
@@ -57,7 +58,7 @@ export default function Play() {
       if (origUrlRef.current) URL.revokeObjectURL(origUrlRef.current);
       origUrlRef.current = url;
       setOrigDataUrl(url);
-    } catch (e: any) {
+    } catch (e:any) {
       setOrigDataUrl(undefined);
       alert('Ошибка загрузки изображения: ' + extractErrorMessage(e));
     } finally {
@@ -65,7 +66,6 @@ export default function Play() {
     }
   }
 
-  // предпросмотр суммарного шума
   useEffect(() => {
     let cancelled = false;
     async function runPreview() {
@@ -81,7 +81,6 @@ export default function Play() {
     return () => { cancelled = true; };
   }, [origDataUrl, noises]);
 
-  // случайное изображение
   const onRandomImage = async () => {
     try {
       let pool = images;
@@ -95,13 +94,13 @@ export default function Play() {
       setImageId(randomId);
       setResult(undefined);
       setPreviewUrl(undefined);
+      setStickers([]); // сброс стикеров при смене фото
       await loadOriginal(randomId);
-    } catch (e: any) {
+    } catch (e:any) {
       alert('Не удалось получить список изображений: ' + extractErrorMessage(e));
     }
   };
 
-  // атака на сервере
   const onAttack = async () => {
     if (!imageId) {
       alert('Сначала нажми «Случайное фото».');
@@ -112,10 +111,11 @@ export default function Play() {
       const res = await attackCV({
         level,
         image_id: imageId,
-        noises
+        noises,
+        stickers,
       });
       setResult(res);
-    } catch (e: any) {
+    } catch (e:any) {
       alert('Не удалось применить атаку: ' + extractErrorMessage(e));
     } finally {
       setLoading(false);
@@ -124,11 +124,10 @@ export default function Play() {
 
   return (
     <div className="grid gap-6">
-      <h1 className="text-2xl font-semibold">Attack: CV Noise</h1>
+      <h1 className="text-2xl font-semibold">Attack: Stickers + Noise</h1>
 
-      {/* КРИТИЧЕСКОЕ: фикс ширины левой панели + min-w-0 у правой части */}
       <div className="grid md:grid-cols-3 gap-6 items-start">
-        {/* Левая панель — фиксируем максимальную ширину, чтобы не раздувалась */}
+        {/* Левая панель */}
         <div className="rounded-2xl border p-4 bg-white/60 w-full max-w-sm min-w-0">
           <label className="text-sm font-medium">Уровень сложности</label>
           <select
@@ -136,8 +135,8 @@ export default function Play() {
             value={level}
             onChange={(e) => setLevel(parseInt(e.target.value))}
           >
-            {(levels.length ? levels : [26, 28, 30, 32, 34]).map((_, idx) => (
-              <option key={idx} value={idx + 1}>Уровень {idx + 1}</option>
+            {(levels.length ? levels : [1,2,3,4]).map((lv) => (
+              <option key={lv} value={lv}>Уровень {lv}</option>
             ))}
           </select>
 
@@ -158,7 +157,6 @@ export default function Play() {
             )}
           </div>
 
-          {/* Контролы шумов — со скроллом и без распирания ширины */}
           <MultiNoiseControls />
 
           <div className="grid grid-cols-2 gap-2 mt-6">
@@ -171,7 +169,7 @@ export default function Play() {
             </button>
             <button
               className="rounded-xl py-2 font-medium border hover:bg-black/5 transition"
-              onClick={() => { reset(); setPreviewUrl(undefined); }}
+              onClick={() => { reset(); setPreviewUrl(undefined); setStickers([]); }}
               disabled={loading}
             >
               Сброс
@@ -179,10 +177,14 @@ export default function Play() {
           </div>
         </div>
 
-        {/* Правая часть — обязательно min-w-0, чтобы не выдавливало */}
+        {/* Правая часть: редактор стикеров и предпросмотры */}
         <div className="md:col-span-2 grid md:grid-cols-2 gap-6 min-w-0">
-          <ImagePane title="Оригинал" src={origDataUrl} />
-          <ImagePane title="Предпросмотр (локально)" src={previewUrl} />
+          <div className="rounded-2xl border p-3 bg-white/50 shadow-sm min-w-0">
+            <div className="text-xs uppercase tracking-wide mb-2">Редактор стикеров</div>
+            <StickerBoard imageUrl={origDataUrl} stickers={stickers} onChange={setStickers} />
+          </div>
+          <ImagePane title="Предпросмотр шумов (локально)" src={previewUrl} />
+          <ImagePane title="Результат сервера" src={advDataUrl} />
         </div>
       </div>
 
