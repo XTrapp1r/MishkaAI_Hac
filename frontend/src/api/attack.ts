@@ -1,14 +1,27 @@
-import api from './client';
+import axios from "axios";
 
-export type NoiseItem = {
-  noise_type: 'gaussian' | 'saltpepper' | 'blur' | 'swap';
-  intensity: number; // 0..1
+export const api = axios.create({
+  baseURL: "",
+});
+
+export type NoiseItem = { noise_type: "gaussian" | "saltpepper" | "blur" | "swap"; intensity: number };
+
+export type StickerItem = {
+  sticker_type: "cat" | "dog";
+  x: number;  // 0..1 (центр)
+  y: number;  // 0..1 (центр)
+  scale: number;    // 0..1 (от min(w,h))
+  opacity: number;  // 0..1
+  rotation: number; // deg
 };
 
 export type AttackCVRequest = {
   level: number;
   image_id: string;
-  noises: NoiseItem[];
+  noises?: NoiseItem[];
+  noise_type?: NoiseItem["noise_type"]; // legacy
+  intensity?: number;                   // legacy
+  stickers?: StickerItem[];
 };
 
 export type AttackCVResponse = {
@@ -20,36 +33,28 @@ export type AttackCVResponse = {
   score_delta: number;
   tries_left: number;
   adv_image_b64: string;
-  noise_score: number;   // ✅ 0..100 (чем ниже — тем «грязнее» картинка)
-  noise_index: number;   // ✅ 0..1  (нормированный индекс)
+  noise_score: number;
+  noise_index: number;
 };
 
-export type ImageInfo = {
-  image_id: string;
-  label: 'cats' | 'dogs' | string;
-};
-
-function encodeImageId(imageId: string) {
-  return imageId.split('/').map(encodeURIComponent).join('/');
-}
-
-export async function getLevels(): Promise<number[]> {
-  const { data } = await api.get('/api/levels');
+export async function attackCV(payload: AttackCVRequest): Promise<AttackCVResponse> {
+  const { data } = await api.post("/api/attack_cv", payload);
   return data;
 }
 
-export async function listImages(label?: 'cats' | 'dogs'): Promise<ImageInfo[]> {
-  const { data } = await api.get('/api/images', { params: label ? { label } : {} });
+export type ImageInfo = { image_id: string; label: string };
+
+export async function listImages(): Promise<ImageInfo[]> {
+  const { data } = await api.get("/api/images");
   return data;
 }
 
 export async function fetchImageBlob(imageId: string): Promise<Blob> {
-  const url = `/api/image/${encodeImageId(imageId)}`;
-  const { data } = await api.get(url, { responseType: 'blob' });
-  return data as Blob;
+  const { data } = await api.get(`/api/image/${imageId}`, { responseType: "blob" });
+  return data;
 }
 
-export async function attackCV(payload: AttackCVRequest): Promise<AttackCVResponse> {
-  const { data } = await api.post('/api/attack_cv', payload);
+export async function getLevels(): Promise<number[]> {
+  const { data } = await api.get("/api/levels");
   return data;
 }
